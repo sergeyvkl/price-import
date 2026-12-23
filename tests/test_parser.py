@@ -1,9 +1,11 @@
 import io
+import zipfile
 from decimal import Decimal
 
 import pytest
 from openpyxl import Workbook
 
+from app import parser
 from app.parser import FileError, Row, parse, parse_price, parse_stock
 
 
@@ -120,3 +122,34 @@ def test_unusable_file(content, message):
 def test_row_limit():
     with pytest.raises(FileError, match="больше 2"):
         read("sku,name,price\n" + "".join(f"{i},x,1\n" for i in range(3)), max_rows=2)
+
+
+def repack(content: bytes, change) -> bytes:
+    """Пересобирает XLSX, изменив XML первого листа."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(content)) as old, zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as new:
+        for name in old.namelist():
+            data = old.read(name)
+            new.writestr(name, change(data) if name == "xl/worksheets/sheet1.xml" else data)
+    return buffer.getvalue()
+
+
+SHEET = xlsx(["sku", "name", "price"], ["A", "One", 1], ["B", "Two", 2])
+
+
+def test_zip_bomb_is_rejected_before_unpacking():
+    bomb = repack(SHEET, lambda xml: xml + b" " * (parser.MAX_UNPACKED + 1))
+    assert len(bomb) < 1024 * 1024
+    with pytest.raises(FileError, match="после распаковки"):
+        read(bomb)
+
+
+def test_endless_blank_rows_stop_at_excel_limit(monkeypatch):
+    monkeypatch.setattr(parser, "MAX_SHEET_ROWS", 1000)
+    far = repack(SHEET, lambda xml: xml.replace(b'r="3"', b'r="999999999"').replace(b'"B3"', b'"B999999999"'))
+    assert [p.row.sku for p in read(far)] == ["A"]
+
+
+def test_xml_broken_in_the_middle_is_a_file_error():
+    with pytest.raises(FileError, match="повреждён"):
+        read(repack(SHEET, lambda xml: xml[: xml.index(b'r="3"')] + b"<<<"))

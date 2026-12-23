@@ -6,11 +6,13 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Response, Security, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import Engine, or_, select, text
 from sqlalchemy.orm import Session
+from starlette.datastructures import Headers
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app import queue
 from app.config import Settings, get_settings
@@ -36,6 +38,41 @@ def check_key(
 ) -> None:
     if key is None or not secrets.compare_digest(key.encode(), settings.api_key.encode()):
         raise HTTPException(401, "Неверный ключ API")
+
+
+class UploadGuard:
+    """Проверяет ключ и размер до приёма тела: FastAPI сначала читает файл целиком и лишь потом вызывает зависимости."""
+
+    FORM_OVERHEAD = 64 * 1024  # заголовки multipart вокруг файла
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or not scope["path"].startswith("/api/"):
+            return await self.app(scope, receive, send)
+        settings, headers = get_settings(), Headers(scope=scope)
+        limit = settings.max_file_mb * 1024 * 1024 + self.FORM_OVERHEAD
+        too_large = HTTPException(413, f"Файл больше {settings.max_file_mb} МБ")
+        try:
+            check_key(settings, headers.get("X-API-Key"))
+            length = headers.get("Content-Length", "")
+            if length.isascii() and length.isdigit() and (len(length) > 15 or int(length) > limit):
+                raise too_large
+        except HTTPException as e:
+            return await JSONResponse({"detail": e.detail}, e.status_code)(scope, receive, send)
+
+        received = 0
+
+        async def counted() -> Message:
+            nonlocal received
+            message = await receive()
+            received += len(message.get("body", b""))
+            if received > limit:  # Content-Length не прислали
+                raise too_large
+            return message
+
+        await self.app(scope, counted, send)
 
 
 class Out(BaseModel):
@@ -155,6 +192,7 @@ def _find(session: Session, import_id: int) -> Import:
 
 
 app = FastAPI(title="Импорт прайс-листов", version="1.0.0")
+app.add_middleware(UploadGuard)
 app.include_router(api)
 
 

@@ -4,10 +4,12 @@ import csv
 import io
 import re
 import zipfile
+import zlib
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
+from xml.etree.ElementTree import ParseError
 
 from openpyxl import load_workbook
 from openpyxl.utils.exceptions import InvalidFileException
@@ -49,6 +51,22 @@ REQUIRED = {"sku": "артикул", "name": "наименование", "price"
 HEADER_SEARCH_ROWS = 10  # над таблицей часто стоят название поставщика и дата
 MAX_PRICE = Decimal("9999999999.99")
 MAX_STOCK = 2_147_483_647
+
+# XLSX — это ZIP: файл в пару мегабайт может распаковаться в гигабайты или объявить миллиард пустых строк.
+MAX_UNPACKED = 200 * 1024 * 1024
+MAX_SHEET_ROWS = 1_048_576  # предел самого Excel
+MAX_SHEET_COLUMNS = 200
+
+XLSX_ERRORS = (
+    zipfile.BadZipFile,
+    zlib.error,
+    InvalidFileException,
+    ParseError,
+    KeyError,
+    ValueError,
+    TypeError,
+    OSError,
+)
 
 Cells = tuple[Any, ...]
 Lines = Iterable[tuple[int, Cells]]
@@ -201,18 +219,30 @@ def _decode(content: bytes) -> str:
 
 def _open_xlsx(content: bytes) -> tuple[dict[str, int], Lines]:
     try:
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+            unpacked = sum(entry.file_size for entry in archive.infolist())
+        if unpacked > MAX_UNPACKED:
+            raise FileError("Файл XLSX слишком большой после распаковки")
         book = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
-    except (zipfile.BadZipFile, InvalidFileException, KeyError, ValueError, OSError) as e:
+    except XLSX_ERRORS as e:
         raise FileError("Файл XLSX повреждён") from e
     best: set[str] = set()
     for sheet in book.worksheets:
-        lines = enumerate(sheet.iter_rows(values_only=True), start=1)
+        lines = _xlsx_lines(sheet)
         columns, missing = _find_header(lines)
         if not missing:
             return columns, lines
         if len(missing) < len(best) or not best:
             best = missing
     raise _missing_columns(best)
+
+
+def _xlsx_lines(sheet: Any) -> Iterator[tuple[int, Cells]]:
+    rows = sheet.iter_rows(max_row=MAX_SHEET_ROWS, max_col=MAX_SHEET_COLUMNS, values_only=True)
+    try:
+        yield from enumerate(rows, start=1)
+    except XLSX_ERRORS as e:
+        raise FileError("Файл XLSX повреждён") from e
 
 
 def _find_header(lines: Iterator[tuple[int, Cells]]) -> tuple[dict[str, int], set[str]]:

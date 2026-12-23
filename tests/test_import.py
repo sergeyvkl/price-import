@@ -105,3 +105,22 @@ def test_migration_matches_models(engine):
     from alembic.config import Config
 
     command.check(Config("alembic.ini"))
+
+
+@pytest.mark.parametrize(("key", "status"), [("wrong", 401), (None, 413)])
+def test_streamed_body_without_length(client, key, status):
+    """Без Content-Length: чужой запрос не читается вовсе, слишком большой обрывается на пределе."""
+
+    def body():
+        yield b'--x\r\nContent-Disposition: form-data; name="file"; filename="a.csv"\r\n\r\n'
+        for _ in range(100):
+            yield b"x" * 100_000
+
+    headers = {"Content-Type": "multipart/form-data; boundary=x"} | ({"X-API-Key": key} if key else {})
+    assert client.post("/api/imports", content=body(), headers=headers).status_code == status
+    assert client.get("/api/imports").json() == []
+
+
+def test_declared_size_is_checked_first(client):
+    headers = {"Content-Type": "multipart/form-data; boundary=x", "Content-Length": "9" * 12}
+    assert client.post("/api/imports", content=b"", headers=headers).status_code == 413

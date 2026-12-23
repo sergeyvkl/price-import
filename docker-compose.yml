@@ -33,6 +33,7 @@ services:
   worker:
     <<: *app
     command: python -m app.worker
+    mem_limit: 1g
     stop_grace_period: 60s
     depends_on:
       migrate: { condition: service_completed_successfully }
