@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: test
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres -h 127.0.0.1" --health-interval 2s --health-retries 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy
+      - run: uv run pytest -q
+        env:
+          TEST_DATABASE_URL: postgresql+psycopg://postgres:test@localhost:5432/postgres
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: Поднять всё в Docker и импортировать файл
+        env:
+          API_KEY: ci-key-12345
+          POSTGRES_PASSWORD: ci-password
+        run: |
+          docker compose up -d --build
+          curl -sS --fail --retry 30 --retry-delay 1 --retry-all-errors localhost:8000/health
+          printf 'sku,name,price,stock\nA,Drill,100,5\nB,Saw,oops,1\n' > price.csv
+          curl -sS --fail -H "X-API-Key: $API_KEY" -F file=@price.csv localhost:8000/api/imports
+          for _ in $(seq 30); do
+            result=$(curl -sS --fail -H "X-API-Key: $API_KEY" localhost:8000/api/imports/1)
+            [ "$(jq -r .status <<< "$result")" = done ] && break
+            sleep 1
+          done
+          echo "$result"
+          jq -e '.status == "done" and .rows_created == 1 and .rows_invalid == 1' <<< "$result"
+      - if: failure()
+        run: docker compose logs

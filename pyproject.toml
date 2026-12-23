@@ -1,0 +1,42 @@
+[project]
+name = "price-import"
+version = "1.0.0"
+description = "Импорт прайс-листов CSV/XLSX в PostgreSQL с фоновой очередью"
+requires-python = ">=3.12"
+dependencies = [
+    "alembic>=1.14",
+    "fastapi>=0.115",
+    "openpyxl>=3.1",
+    "psycopg[binary]>=3.2",
+    "pydantic-settings>=2.6",
+    "python-multipart>=0.0.18",
+    "sqlalchemy>=2.0.36",
+    "uvicorn>=0.32",
+]
+
+[dependency-groups]
+dev = ["httpx>=0.27", "mypy>=1.13", "pytest>=8.3", "ruff>=0.8"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
+ignore = ["RUF001", "RUF002", "RUF003", "B008"]  # кириллица в текстах и Depends() в аргументах — норма
+
+[tool.mypy]
+strict = true
+plugins = ["pydantic.mypy"]
+files = ["app"]
+
+[[tool.mypy.overrides]]
+module = "openpyxl.*"
+ignore_missing_imports = true

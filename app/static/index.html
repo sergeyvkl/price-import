@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Импорт прайс-листов</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { --bg:#f4f6f6; --card:#fff; --ink:#14211f; --mute:#5d6f6c; --line:#dde5e3; --accent:#0f766e; --soft:#e3f3f0;
+          --bad:#b42318; --bad-soft:#fdecea; --wait:#8a5a00; --wait-soft:#fdf3dc; }
+  * { box-sizing:border-box }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif }
+  main { max-width:1240px; margin:0 auto; padding:28px 20px 60px }
+  header { display:flex; flex-wrap:wrap; gap:12px 24px; align-items:end; justify-content:space-between; margin-bottom:20px }
+  h1 { font-size:26px; letter-spacing:-.02em; margin:0 } h2 { font-size:17px; margin:0 }
+  label { color:var(--mute); font-size:13px }
+  input[type=password],input[type=search] { display:block; margin-top:4px; width:240px; max-width:100%; padding:9px 11px;
+    border:1px solid var(--line); border-radius:8px; background:var(--card); color:inherit; font:inherit }
+  :focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+  .drop { display:block; padding:22px; border:1.5px dashed #9dbab5; border-radius:12px; background:var(--card); text-align:center;
+    color:var(--mute); font-size:15px; cursor:pointer }
+  .drop b { color:var(--accent) } .drop.over,.drop:hover { background:var(--soft) } .drop:focus-within { outline:2px solid var(--accent) }
+  .drop input { position:absolute; opacity:0; width:1px; height:1px }
+  #note { min-height:22px; margin:8px 2px 12px; color:var(--bad) }
+  .grid { display:grid; grid-template-columns:minmax(0,5fr) minmax(0,6fr); gap:18px; align-items:start }
+  @media (max-width:900px) { .grid { grid-template-columns:minmax(0,1fr) } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; overflow:hidden }
+  .card > .head { padding:15px 18px; display:flex; flex-wrap:wrap; gap:10px; justify-content:space-between; align-items:center }
+  .item { display:grid; grid-template-columns:1fr auto; gap:2px 12px; width:100%; padding:12px 18px; border:0;
+    border-top:1px solid var(--line); background:none; color:inherit; font:inherit; text-align:left; cursor:pointer }
+  .item:hover { background:#f8faf9 } .item[aria-current=true] { background:var(--soft) }
+  .item strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600 } .item small { color:var(--mute); font-size:13px }
+  .tag { align-self:center; grid-row:span 2; padding:3px 9px; border-radius:6px; font-size:13px; background:var(--soft); color:var(--accent) }
+  .tag.failed { background:var(--bad-soft); color:var(--bad) } .tag.queued,.tag.running { background:var(--wait-soft); color:var(--wait) }
+  .nums { display:grid; grid-template-columns:repeat(auto-fit,minmax(96px,1fr)); border-top:1px solid var(--line) }
+  .nums div { padding:13px 4px 13px 18px; font-size:13px; color:var(--mute) }
+  .nums b { display:block; font-size:23px; line-height:1.2; color:var(--ink); font-variant-numeric:tabular-nums }
+  .scroll { overflow-x:auto } .part { padding:14px 18px 8px; border-top:1px solid var(--line) }
+  table { width:100%; border-collapse:collapse } th { font-weight:500; font-size:13px; color:var(--mute); text-align:left }
+  th,td { padding:8px 18px; border-top:1px solid var(--line); vertical-align:top } td.n,th.n { text-align:right; white-space:nowrap; font-variant-numeric:tabular-nums }
+  td.sku { white-space:nowrap; color:var(--mute) } .up { color:var(--bad) } .down { color:var(--accent) }
+  .empty { padding:18px; border-top:1px solid var(--line); color:var(--mute) } .fail { color:var(--bad) }
+  section.card { margin-top:18px }
+  @media (max-width:560px) { th,td { padding:8px 6px } th:first-child,td:first-child { padding-left:14px } th:last-child,td:last-child { padding-right:14px }
+    table { font-size:13px } input[type=password],input[type=search] { width:100% } header label { width:100% } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Импорт прайс-листов</h1>
+    <label>Ключ API <input id="key" type="password" autocomplete="off"></label>
+  </header>
+  <label class="drop" id="drop"><input id="file" type="file" accept=".csv,.xlsx"><b>Выберите файл</b> или перетащите сюда: CSV или XLSX с колонками «Артикул», «Наименование», «Цена», «Остаток»</label>
+  <div id="note" role="status"></div>
+  <div class="grid">
+    <div class="card"><div class="head"><h2>Загрузки</h2></div><div id="list"></div></div>
+    <div class="card" id="detail"></div>
+  </div>
+  <section class="card">
+    <div class="head"><h2>Товары в базе</h2><input id="q" type="search" placeholder="Артикул или название" aria-label="Поиск товаров"></div>
+    <div id="products"></div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const STATUS = { queued: "В очереди", running: "Обработка", done: "Готово", failed: "Ошибка" };
+let selected = null, signature = "", timer;
+
+// Все данные из файлов вставляются только как текст: html-разметка в названии товара не сработает.
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) k === "onclick" ? node.onclick = v : node.setAttribute(k, v);
+  node.append(...children);
+  return node;
+}
+const num = v => Number(v).toLocaleString("ru-RU");
+const rub = v => Number(v).toLocaleString("ru-RU", { minimumFractionDigits: 2 }) + " ₽";
+const table = (head, rows) => el("div", { class: "scroll" }, el("table", {},
+  el("thead", {}, el("tr", {}, ...head.map(([t, c = ""]) => el("th", { class: c }, t)))),
+  el("tbody", {}, ...rows.map(r => el("tr", {}, ...r.map(([t, c = ""]) => el("td", { class: c }, t)))))));
+
+async function api(path, options = {}) {
+  const response = await fetch("api/" + path, { ...options, headers: { "X-API-Key": encodeURIComponent($("key").value) } });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(typeof body.detail === "string" ? body.detail : "Сервис не ответил, попробуйте ещё раз");
+  return body;
+}
+
+async function refresh() {
+  clearTimeout(timer);
+  if (!$("key").value) { $("list").replaceChildren(el("div", { class: "empty" }, "Введите ключ API")); return; }
+  try {
+    const imports = await api("imports");
+    const now = JSON.stringify([imports, selected]);
+    if (now !== signature) {
+      signature = now;
+      selected ??= imports[0]?.id;
+      renderList(imports);
+      await Promise.all([renderDetail(imports.find(i => i.id === selected)), renderProducts()]);
+    }
+    if ($("note").dataset.poll) { $("note").textContent = ""; delete $("note").dataset.poll; }
+  } catch (e) { $("note").textContent = e.message; $("note").dataset.poll = 1; signature = ""; }
+  clearTimeout(timer);
+  timer = setTimeout(refresh, 1500);
+}
+
+function renderList(imports) {
+  $("list").replaceChildren(...(imports.length ? imports.map(i => el("button",
+    { class: "item", "aria-current": i.id === selected, onclick: () => { selected = i.id; refresh(); } },
+    el("strong", {}, i.filename), el("span", { class: "tag " + i.status }, STATUS[i.status]),
+    el("small", {}, new Date(i.created_at).toLocaleString("ru-RU", { dateStyle: "short", timeStyle: "short" })
+      + (i.status === "done" ? ` · строк: ${num(i.rows_total)}` : "")))) : [el("div", { class: "empty" }, "Загрузок пока нет")]));
+}
+
+async function renderDetail(i) {
+  if (!i) return $("detail").replaceChildren(el("div", { class: "head" }, "Здесь появится отчёт о загрузке"));
+  const parts = [el("div", { class: "head" }, el("h2", {}, i.filename), el("span", { class: "tag " + i.status }, STATUS[i.status]))];
+  if (i.error) parts.push(el("div", { class: "empty fail" }, i.error));
+  if (i.status === "done") {
+    const seconds = (new Date(i.finished_at) - new Date(i.started_at)) / 1000;
+    const cell = (value, title) => el("div", {}, el("b", {}, value), title);
+    parts.push(el("div", { class: "nums" }, cell(num(i.rows_created), "новых"), cell(num(i.rows_updated), "изменено"),
+      cell(num(i.rows_unchanged), "без изменений"), cell(num(i.rows_invalid), "с ошибкой"),
+      ...(i.rows_stale ? [cell(num(i.rows_stale), "уже новее в базе")] : []),
+      cell(seconds.toLocaleString("ru-RU", { maximumFractionDigits: 1 }) + " с", "обработка")));
+    const [errors, changes] = await Promise.all([api(`imports/${i.id}/errors?limit=8`), api(`imports/${i.id}/price-changes?limit=8`)]);
+    if (errors.length) parts.push(el("div", { class: "part" }, el("h2", {}, "Строки с ошибками")),
+      table([["Строка"], ["Поле"], ["Значение"], ["Что не так"]], errors.map(e => [[num(e.line)], [e.field], [e.value || "—"], [e.message]])));
+    if (changes.length) parts.push(el("div", { class: "part" }, el("h2", {}, "Изменились цены")),
+      table([["Артикул"], ["Товар"], ["Было", "n"], ["Стало", "n"]], changes.map(c => [[c.sku, "sku"], [c.name], [rub(c.old_price), "n"],
+        [rub(c.new_price), "n " + (Number(c.new_price) > Number(c.old_price) ? "up" : "down")]])));
+  }
+  if (i.id === selected) $("detail").replaceChildren(...parts);
+}
+
+let search = 0;
+async function renderProducts() {
+  const mine = ++search;
+  const rows = await api("products?limit=10&q=" + encodeURIComponent($("q").value));
+  if (mine !== search) return;
+  $("products").replaceChildren(rows.length ? table([["Артикул"], ["Товар"], ["Цена", "n"], ["Остаток", "n"]],
+    rows.map(p => [[p.sku, "sku"], [p.name], [rub(p.price), "n"], [num(p.stock), "n"]])) : el("div", { class: "empty" }, "Ничего не найдено"));
+}
+
+async function upload(file) {
+  if (!file) return;
+  const body = new FormData();
+  body.append("file", file);
+  $("note").textContent = "";
+  try { selected = (await api("imports", { method: "POST", body })).id; await refresh(); }
+  catch (e) { $("note").textContent = e.message; }
+  $("file").value = "";
+}
+
+$("key").value = sessionStorage.getItem("key") || "";
+$("key").onchange = () => { sessionStorage.setItem("key", $("key").value); signature = ""; refresh(); };
+$("file").onchange = e => upload(e.target.files[0]);
+$("q").oninput = () => renderProducts().catch(e => { $("note").textContent = e.message; });
+$("drop").ondragover = e => { e.preventDefault(); $("drop").classList.add("over"); };
+$("drop").ondragleave = () => $("drop").classList.remove("over");
+$("drop").ondrop = e => { e.preventDefault(); $("drop").classList.remove("over"); upload(e.dataTransfer.files[0]); };
+refresh();
+</script>
+</body>
+</html>
