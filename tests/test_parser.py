@@ -1,4 +1,5 @@
 import io
+import tracemalloc
 import zipfile
 from decimal import Decimal
 
@@ -153,3 +154,26 @@ def test_endless_blank_rows_stop_at_excel_limit(monkeypatch):
 def test_xml_broken_in_the_middle_is_a_file_error():
     with pytest.raises(FileError, match="повреждён"):
         read(repack(SHEET, lambda xml: xml[: xml.index(b'r="3"')] + b"<<<"))
+
+
+def test_forged_size_in_zip_header_does_not_help():
+    size = 50 * 1024 * 1024
+    bomb = repack(SHEET, lambda xml: xml + b" " * (size - len(xml)))
+    forged = bomb.replace(size.to_bytes(4, "little"), (1000).to_bytes(4, "little"))
+    assert forged != bomb
+    tracemalloc.start()
+    try:
+        with pytest.raises(FileError, match="повреждён"):
+            read(forged)
+        assert tracemalloc.get_traced_memory()[1] < 10 * 1024 * 1024
+    finally:
+        tracemalloc.stop()
+
+
+def test_too_many_tiny_shared_strings_are_rejected(monkeypatch):
+    monkeypatch.setattr(parser, "MAX_EAGER_TAGS", 10_000)
+    buffer = io.BytesIO(SHEET)
+    with zipfile.ZipFile(buffer, "a", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("xl/extra.xml", b"<si/>" * 20_000)
+    with pytest.raises(FileError, match="после распаковки"):
+        read(buffer.getvalue())

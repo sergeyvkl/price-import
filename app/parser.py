@@ -3,12 +3,13 @@
 import csv
 import io
 import re
+import tempfile
 import zipfile
 import zlib
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from decimal import Decimal
-from typing import Any
+from typing import IO, Any
 from xml.etree.ElementTree import ParseError
 
 from openpyxl import load_workbook
@@ -54,10 +55,12 @@ MAX_STOCK = 2_147_483_647
 
 # XLSX — это ZIP: файл в пару мегабайт может распаковаться в гигабайты или объявить миллиард пустых строк.
 MAX_UNPACKED = 200 * 1024 * 1024
+MAX_EAGER_TAGS = 6_000_000  # общие строки и стили openpyxl держит в памяти целиком
 MAX_SHEET_ROWS = 1_048_576  # предел самого Excel
 MAX_SHEET_COLUMNS = 200
 
 XLSX_ERRORS = (
+    RuntimeError,
     zipfile.BadZipFile,
     zlib.error,
     InvalidFileException,
@@ -219,11 +222,7 @@ def _decode(content: bytes) -> str:
 
 def _open_xlsx(content: bytes) -> tuple[dict[str, int], Lines]:
     try:
-        with zipfile.ZipFile(io.BytesIO(content)) as archive:
-            unpacked = sum(entry.file_size for entry in archive.infolist())
-        if unpacked > MAX_UNPACKED:
-            raise FileError("Файл XLSX слишком большой после распаковки")
-        book = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
+        book = load_workbook(_unpack_safely(content), read_only=True, data_only=True)
     except XLSX_ERRORS as e:
         raise FileError("Файл XLSX повреждён") from e
     best: set[str] = set()
@@ -235,6 +234,31 @@ def _open_xlsx(content: bytes) -> tuple[dict[str, int], Lines]:
         if len(missing) < len(best) or not best:
             best = missing
     raise _missing_columns(best)
+
+
+def _unpack_safely(content: bytes) -> IO[bytes]:
+    """Пересобирает архив без сжатия, считая байты по факту.
+
+    Размеру из заголовка ZIP верить нельзя: его можно подделать, и тогда чтение части целиком займёт всю память.
+    Чтение небольшими порциями ограничено всегда.
+    """
+    unpacked = tags = 0
+    result = tempfile.TemporaryFile()  # noqa: SIM115 — закроется вместе с книгой
+    with zipfile.ZipFile(io.BytesIO(content)) as source, zipfile.ZipFile(result, "w", zipfile.ZIP_STORED) as target:
+        for entry in source.infolist():
+            if entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                raise FileError("Файл XLSX повреждён")
+            streamed = entry.filename.lstrip("/").startswith("xl/worksheets/")
+            with source.open(entry) as part, target.open(entry.filename, "w") as copy:
+                while chunk := part.read(1024 * 1024):
+                    unpacked += len(chunk)
+                    if not streamed:
+                        tags += chunk.count(b"<")
+                    if unpacked > MAX_UNPACKED or tags > MAX_EAGER_TAGS:
+                        raise FileError("Файл XLSX слишком большой после распаковки")
+                    copy.write(chunk)
+    result.seek(0)
+    return result
 
 
 def _xlsx_lines(sheet: Any) -> Iterator[tuple[int, Cells]]:
