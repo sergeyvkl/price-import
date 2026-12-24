@@ -54,8 +54,8 @@ MAX_PRICE = Decimal("9999999999.99")
 MAX_STOCK = 2_147_483_647
 
 # XLSX — это ZIP: файл в пару мегабайт может распаковаться в гигабайты или объявить миллиард пустых строк.
+# Память самого разбора ограничивает sandbox.py, XML-сущности запрещает defusedxml: openpyxl подхватывает его сам.
 MAX_UNPACKED = 200 * 1024 * 1024
-MAX_EAGER_TAGS = 6_000_000  # общие строки и стили openpyxl держит в памяти целиком
 MAX_SHEET_ROWS = 1_048_576  # предел самого Excel
 MAX_SHEET_COLUMNS = 200
 
@@ -242,19 +242,16 @@ def _unpack_safely(content: bytes) -> IO[bytes]:
     Размеру из заголовка ZIP верить нельзя: его можно подделать, и тогда чтение части целиком займёт всю память.
     Чтение небольшими порциями ограничено всегда.
     """
-    unpacked = tags = 0
+    unpacked = 0
     result = tempfile.TemporaryFile()  # noqa: SIM115 — закроется вместе с книгой
     with zipfile.ZipFile(io.BytesIO(content)) as source, zipfile.ZipFile(result, "w", zipfile.ZIP_STORED) as target:
         for entry in source.infolist():
             if entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
                 raise FileError("Файл XLSX повреждён")
-            streamed = entry.filename.lstrip("/").startswith("xl/worksheets/")
             with source.open(entry) as part, target.open(entry.filename, "w") as copy:
                 while chunk := part.read(1024 * 1024):
                     unpacked += len(chunk)
-                    if not streamed:
-                        tags += chunk.count(b"<")
-                    if unpacked > MAX_UNPACKED or tags > MAX_EAGER_TAGS:
+                    if unpacked > MAX_UNPACKED:
                         raise FileError("Файл XLSX слишком большой после распаковки")
                     copy.write(chunk)
     result.seek(0)

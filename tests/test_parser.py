@@ -170,10 +170,7 @@ def test_forged_size_in_zip_header_does_not_help():
         tracemalloc.stop()
 
 
-def test_too_many_tiny_shared_strings_are_rejected(monkeypatch):
-    monkeypatch.setattr(parser, "MAX_EAGER_TAGS", 10_000)
-    buffer = io.BytesIO(SHEET)
-    with zipfile.ZipFile(buffer, "a", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("xl/extra.xml", b"<si/>" * 20_000)
-    with pytest.raises(FileError, match="после распаковки"):
-        read(buffer.getvalue())
+def test_xml_entities_are_forbidden():
+    doctype = b'<!DOCTYPE x [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;">]>'
+    with pytest.raises(FileError, match="повреждён"):
+        read(repack(SHEET, lambda xml: xml.replace(b"<worksheet", doctype + b"<worksheet", 1)))

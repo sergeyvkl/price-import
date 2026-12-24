@@ -6,7 +6,7 @@ from sqlalchemy import Connection, Engine, insert, select, text
 
 from app import queue
 from app.models import ImportFile, RowError
-from app.parser import parse
+from app.sandbox import parse_isolated
 
 APPLY_LOCK = 7_401_001  # pg_advisory_lock: файлы разбираются параллельно, а записываются по одному
 
@@ -79,7 +79,7 @@ def _load_staging(
     with driver.cursor() as cursor:
         cursor.execute(CREATE_STAGING)
         with cursor.copy("COPY staging (sku, name, price, stock) FROM STDIN") as copy:
-            for parsed in parse(content, max_rows):
+            for parsed in parse_isolated(content, max_rows):
                 total += 1
                 if parsed.row:
                     row = parsed.row
