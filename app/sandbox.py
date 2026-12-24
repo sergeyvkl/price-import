@@ -1,6 +1,8 @@
-"""Разбор чужого файла в отдельном процессе с пределом памяти: хитрый файл уронит его, а не воркер."""
+"""Разбор чужого файла в отдельном процессе с пределом памяти и времени: хитрый файл уронит его, а не воркер."""
 
+import faulthandler
 import multiprocessing
+import os
 import resource
 import signal
 import sys
@@ -12,10 +14,13 @@ from multiprocessing.connection import Connection
 from app.parser import FileError, Parsed, parse
 
 MEMORY_LIMIT = 700 * 1024 * 1024  # вместе с воркером должно помещаться в mem_limit из docker-compose.yml
+TIME_LIMIT = 120.0  # секунд на очередную порцию строк; прайс на 500 000 строк целиком разбирается за 16 с
 BATCH = 1000
 
 
-def parse_isolated(content: bytes, max_rows: int, memory_limit: int = MEMORY_LIMIT) -> Iterator[Parsed]:
+def parse_isolated(
+    content: bytes, max_rows: int, memory_limit: int = MEMORY_LIMIT, time_limit: float = TIME_LIMIT
+) -> Iterator[Parsed]:
     """То же, что parser.parse. FileError — плохой файл, RuntimeError — сбой, который стоит повторить."""
     # spawn, а не fork: в воркере есть потоки и открытое соединение с базой
     context = multiprocessing.get_context("spawn")
@@ -25,6 +30,11 @@ def parse_isolated(content: bytes, max_rows: int, memory_limit: int = MEMORY_LIM
         with sender:
             process.start()
         while True:
+            if not receiver.poll(time_limit):
+                if process.pid is not None:
+                    os.kill(process.pid, signal.SIGUSR1)  # в лог попадёт место, где процесс застрял
+                    process.join(5)
+                raise FileError("Файл слишком сложный: разбор занял слишком много времени")
             try:
                 kind, value = receiver.recv()
             except EOFError:
@@ -46,6 +56,7 @@ def parse_isolated(content: bytes, max_rows: int, memory_limit: int = MEMORY_LIM
 
 
 def _child(sender: Connection, content: bytes, max_rows: int, memory_limit: int) -> None:
+    faulthandler.register(signal.SIGUSR1, chain=True)  # пишет стек и завершает процесс
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl+C обрабатывает воркер, файл дорабатывается до конца
     if sys.platform == "linux":  # macOS этот предел не поддерживает
         resource.setrlimit(resource.RLIMIT_AS, (memory_limit, memory_limit))

@@ -54,6 +54,11 @@ def test_reader_can_stop_early():
     rows.close()
 
 
+def test_slow_file_is_rejected():
+    with pytest.raises(FileError, match="времени"):
+        list(parse_isolated(b"sku,name,price\nA,x,1\n", 100, time_limit=0.001))
+
+
 @pytest.mark.parametrize("path", PATHS)
 def test_ordinary_file_fits_the_limit(path):
     rows = list(parse_isolated(with_strings(path, b"<si><t>a</t></si>"), 100, LIMIT))
@@ -65,11 +70,11 @@ def test_ordinary_file_fits_the_limit(path):
 def test_too_many_shared_strings_run_out_of_memory(path):
     file = with_strings(path, b"<si><t>a</t></si>" * 9_000_000)
     with pytest.raises(FileError, match=r"памяти|повреждён"):
-        list(parse_isolated(file, 100, LIMIT))
+        list(parse_isolated(file, 100, LIMIT, time_limit=40))
 
 
 @linux_only
 def test_huge_attributes_run_out_of_memory():
     attributes = b" ".join(b'a%d="1"' % i for i in range(4_000_000))
     with pytest.raises(FileError, match=r"памяти|повреждён"):
-        list(parse_isolated(with_strings(PATHS[0], b"<x " + attributes + b"/>"), 100, LIMIT))
+        list(parse_isolated(with_strings(PATHS[0], b"<x " + attributes + b"/>"), 100, LIMIT, time_limit=40))
