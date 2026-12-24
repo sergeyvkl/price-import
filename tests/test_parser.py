@@ -1,4 +1,5 @@
 import io
+import time
 import tracemalloc
 import zipfile
 from decimal import Decimal
@@ -174,3 +175,10 @@ def test_xml_entities_are_forbidden():
     doctype = b'<!DOCTYPE x [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;">]>'
     with pytest.raises(FileError, match="повреждён"):
         read(repack(SHEET, lambda xml: xml.replace(b"<worksheet", doctype + b"<worksheet", 1)))
+
+
+def test_long_spaces_in_stock_are_not_quadratic():
+    started = time.perf_counter()
+    with pytest.raises(ValueError):
+        parse_stock("1" + " " * 200_000 + "x")
+    assert time.perf_counter() - started < 1

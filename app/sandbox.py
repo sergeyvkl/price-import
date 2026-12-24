@@ -6,6 +6,7 @@ import os
 import resource
 import signal
 import sys
+import time
 import traceback
 from collections.abc import Iterator
 from itertools import batched
@@ -14,7 +15,7 @@ from multiprocessing.connection import Connection
 from app.parser import FileError, Parsed, parse
 
 MEMORY_LIMIT = 700 * 1024 * 1024  # вместе с воркером должно помещаться в mem_limit из docker-compose.yml
-TIME_LIMIT = 120.0  # секунд на очередную порцию строк; прайс на 500 000 строк целиком разбирается за 16 с
+TIME_LIMIT = 120.0  # секунд ожидания на весь файл, запись в базу не считается; 500 000 строк — около 16 с
 BATCH = 1000
 
 
@@ -29,8 +30,12 @@ def parse_isolated(
     try:
         with sender:
             process.start()
+        left = time_limit
         while True:
-            if not receiver.poll(time_limit):
+            started = time.monotonic()
+            ready = receiver.poll(max(left, 0))
+            left -= time.monotonic() - started
+            if not ready or left <= 0:
                 if process.pid is not None:
                     os.kill(process.pid, signal.SIGUSR1)  # в лог попадёт место, где процесс застрял
                     process.join(5)

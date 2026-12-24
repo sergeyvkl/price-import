@@ -130,7 +130,7 @@ def _price_from_text(value: str) -> Decimal:
 def parse_stock(value: Any) -> int:
     if isinstance(value, float) and value.is_integer():
         value = int(value)
-    text = re.sub(r"\s*шт\.?$", "", re.sub(r"\s", " ", str(value)).strip().lower())
+    text = re.sub(r"\s*шт\.?$", "", re.sub(r"\s+", " ", str(value)).strip().lower())
     if not re.fullmatch(r"\d+|\d{1,3}(?: \d{3})+", text, re.ASCII):
         raise ValueError("Остаток должен быть целым числом от нуля")
     # Длину проверяем до int(): гигантское число иначе уронит разбор.
